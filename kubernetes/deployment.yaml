@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aws-monitor-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aws-monitor-app
+  template:
+    metadata:
+      labels:
+        app: aws-monitor-app
+    spec:
+      containers:
+        - name: aws-monitor-app
+          image: ido2005/aws-monitor-app:3
+          ports:
+            - containerPort: 5001
+          envFrom:
+            - secretRef:
+                name: aws-credentials
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
