@@ -2,4 +2,6 @@ services:
   web:
     build: .
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5001:5001"
+    volumes:
+      - "${USERPROFILE}/.aws/credentials:/root/.aws/credentials:ro"
