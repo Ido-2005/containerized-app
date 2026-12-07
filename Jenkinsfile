@@ -1,9 +1,15 @@
 pipeline {
     agent any
 
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+    }
+
     environment {
         DOCKER_IMAGE = 'ido2005/aws-monitor-app'
         IMAGE_TAG = "${BUILD_NUMBER}"
+        GITOPS_REPO = 'https://github.com/Ido-2005/devops-gitops.git'
     }
 
     stages {
@@ -64,6 +70,63 @@ pipeline {
 
                         docker logout
                     '''
+                }
+            }
+        }
+
+        stage('Update GitOps Repository') {
+            steps {
+                dir('gitops-workspace') {
+                    deleteDir()
+
+                    withCredentials([
+                        usernamePassword(
+                            credentialsId: 'github-gitops-credentials',
+                            usernameVariable: 'GITHUB_USER',
+                            passwordVariable: 'GITHUB_TOKEN'
+                        )
+                    ]) {
+                        sh '''
+                            set +x
+                            set -eu
+
+                            export GIT_TERMINAL_PROMPT=0
+                            export GIT_ASKPASS="$(mktemp)"
+                            trap 'rm -f "$GIT_ASKPASS"' EXIT
+
+                            cat > "$GIT_ASKPASS" <<'EOF'
+#!/bin/sh
+case "$1" in
+    *Username*) printf '%s\\n' "$GITHUB_USER" ;;
+    *Password*) printf '%s\\n' "$GITHUB_TOKEN" ;;
+esac
+EOF
+
+                            chmod 700 "$GIT_ASKPASS"
+
+                            git clone --branch main "$GITOPS_REPO" .
+
+                            git config user.name "Jenkins CI"
+                            git config user.email "jenkins@devops.local"
+
+                            VALUES_FILE="helm/aws-monitor-app/values-dev.yaml"
+
+                            if grep -q '^image:' "$VALUES_FILE"; then
+                                sed -i '/^image:/,/^[^ ]/ s/^  tag:.*/  tag: "'"$IMAGE_TAG"'"/' "$VALUES_FILE"
+                            else
+                                printf '\\nimage:\\n  tag: "%s"\\n' "$IMAGE_TAG" >> "$VALUES_FILE"
+                            fi
+
+                            git add "$VALUES_FILE"
+
+                            if git diff --cached --quiet; then
+                                echo "GitOps repository is already up to date."
+                            else
+                                git commit -m "Deploy image $IMAGE_TAG to DEV"
+                                git push origin main
+                            fi
+                        '''
+                    }
                 }
             }
         }
