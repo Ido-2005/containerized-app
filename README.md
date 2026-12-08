@@ -111,9 +111,9 @@ Jenkins CI/CD Pipeline
     |
     +--> Checkout
     |
-    +--> Python Syntax Validation
-    |
-    +--> Mock Security Scan
+    +--> Validation (parallel)
+    |    |-- Lint (Python Syntax Validation)
+    |    |-- Mock Security Scan
     |
     +--> Docker Image Build
     |
@@ -231,6 +231,7 @@ The following feature branches were created during development:
 - `feature/helm`
 - `feature/gitops-integration`
 - `feature/docker-security`
+- `feature/parallel-pipeline`
 
 Features were developed independently, committed, pushed to GitHub and merged into the development branch.
 
@@ -479,17 +480,21 @@ This allows Jenkins to periodically check for changes without exposing Jenkins p
 
 Retrieves the application source code from GitHub.
 
-#### Stage 2 - Lint
+#### Stage 2 - Validation (Parallel)
+
+The Lint and Security Scan branches execute in parallel. Both must complete successfully before the Docker image build begins.
+
+##### Lint
 
 Performs Python syntax validation using Python's Abstract Syntax Tree (AST) module inside a Docker container.
 
-#### Stage 3 - Security Scan
+##### Security Scan
 
 Simulates a security scanning stage.
 
 This is a mock security scan and does not perform actual vulnerability detection.
 
-#### Stage 4 - Build Docker Image
+#### Stage 3 - Build Docker Image
 
 Builds the application Docker image.
 
@@ -498,15 +503,15 @@ Each image is tagged with the Jenkins build number and the `latest` tag.
 Example:
 
 ```text
-ido2005/aws-monitor-app:8
+ido2005/aws-monitor-app:11
 ido2005/aws-monitor-app:latest
 ```
 
-#### Stage 5 - Push to Docker Hub
+#### Stage 4 - Push to Docker Hub
 
 Authenticates to Docker Hub using Jenkins Credentials and publishes the Docker images.
 
-#### Stage 6 - Update GitOps Repository
+#### Stage 5 - Update GitOps Repository
 
 Clones the GitOps repository and updates the DEV environment image tag in:
 
@@ -616,6 +621,8 @@ An ApplicationSet generates three ArgoCD applications:
 - aws-monitor-qa
 - aws-monitor-prd
 
+The ApplicationSet uses a Git file generator that discovers `environments/*/config.json` in the GitOps repository. Each configuration supplies the environment name used to select the namespace and Helm values file.
+
 Each application uses the Helm chart stored in the dedicated GitOps repository.
 
 The environments are separated using Kubernetes namespaces:
@@ -698,11 +705,13 @@ The application was successfully accessed through a Kubernetes Service using por
 
 A subsequent security improvement was integrated into the development branch and successfully deployed through Jenkins build number 9.
 
+Jenkins build 11 was automatically triggered by an SCM change and successfully executed the parallel validation branches, published the Docker image and updated the DEV image tag in GitOps. After the ApplicationSet migration to the Git file generator, the three applications were temporarily recreated and subsequently returned to Synced and Healthy status. The exact cause of the temporary recreation was not confirmed.
+
 ### Latest Verified Deployment Status
 
 | Environment | Docker Image Tag | Ready Replicas |
 |---|---:|---:|
-| DEV | 9 | 1/1 |
+| DEV | 11 | 1/1 |
 | QA | 8 | 1/1 |
 | PRD | 8 | 2/2 |
 
@@ -711,6 +720,51 @@ All three ArgoCD applications were verified as Synced and Healthy during the int
 ---
 
 ## 20. Accessing the Remote Application
+
+### Manual Docker Verification on EC2
+
+In addition to Kubernetes deployment, the application was cloned, built and executed directly on the EC2 builder server.
+
+On the remote Ubuntu server:
+
+```bash
+cd ~
+git clone --branch dev https://github.com/Ido-2005/containerized-app.git manual-app-test
+cd manual-app-test
+docker build -t aws-monitor-app:manual .
+```
+
+From Windows PowerShell in the Terraform repository, export only the read-only application credentials and pass them over SSH without printing them:
+
+```powershell
+$builderIP = terraform output -raw public_ip
+$awsCreds = aws configure export-credentials --profile default --format process | ConvertFrom-Json
+@"
+AWS_ACCESS_KEY_ID=$($awsCreds.AccessKeyId)
+AWS_SECRET_ACCESS_KEY=$($awsCreds.SecretAccessKey)
+"@ | ssh -i ~/.ssh/devops-builder ubuntu@$builderIP "docker run -d --name aws-monitor-manual --env-file /dev/stdin -p 127.0.0.1:5001:5001 aws-monitor-app:manual"
+Remove-Variable awsCreds
+```
+
+On the remote server, verify the container and HTTP response:
+
+```bash
+docker ps --filter name=aws-monitor-manual
+curl -s -o /dev/null -w "%{http_code}\n" http://localhost:5001
+```
+
+The HTTP response was 200. Browser access through an SSH tunnel also succeeded. Use the tunnel command below without starting the Kubernetes port-forward during the manual test, since both use port 5001.
+
+After closing the manual application tunnel, clean up the container on EC2:
+
+```bash
+docker stop aws-monitor-manual
+docker rm aws-monitor-manual
+```
+
+Docker environment variables are accessible to users with sufficient Docker privileges. The test container was removed after verification; the image and cloned repository were retained.
+
+### Kubernetes Application Access
 
 Connect to the AWS EC2 builder instance using SSH.
 
@@ -792,11 +846,13 @@ A production implementation would require additional infrastructure isolation, s
 - [x] AWS CLI configuration
 - [x] Docker image build
 - [x] Docker container testing
+- [x] Manual EC2 Docker build and browser verification
 - [x] Docker Compose configuration and testing
 - [x] Terraform infrastructure deployment
 - [x] Remote AWS EC2 builder instance
 - [x] Jenkins installation and configuration
 - [x] Jenkins CI/CD pipeline
+- [x] Parallel lint and mock security scan
 - [x] Docker Hub integration
 - [x] Automatic Jenkins triggering
 - [x] Remote Kubernetes cluster
@@ -807,6 +863,7 @@ A production implementation would require additional infrastructure isolation, s
 - [x] GitOps repository
 - [x] ArgoCD installation
 - [x] ArgoCD ApplicationSet
+- [x] ApplicationSet Git file generator
 - [x] Automated GitOps synchronization
 - [x] Jenkins and GitOps integration
 - [x] End-to-End CI/CD validation
