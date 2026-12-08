@@ -19,22 +19,26 @@ pipeline {
             }
         }
 
-        stage('Lint') {
-            steps {
-                sh '''
-                    docker run --rm \
-                        -v "$WORKSPACE:/app:ro" \
-                        -w /app \
-                        python:3.14 \
-                        python -c "import ast; ast.parse(open('app.py').read())"
-                '''
-            }
-        }
+        stage('Validation') {
+            parallel {
+                stage('Lint') {
+                    steps {
+                        sh '''
+                            docker run --rm \
+                                -v "$WORKSPACE:/app:ro" \
+                                -w /app \
+                                python:3.14 \
+                                python -c "import ast; ast.parse(open('app.py').read())"
+                        '''
+                    }
+                }
 
-        stage('Security Scan') {
-            steps {
-                echo 'Running mock security scan...'
-                echo 'Mock security scan completed.'
+                stage('Security Scan') {
+                    steps {
+                        echo 'Running mock security scan...'
+                        echo 'Mock security scan completed.'
+                    }
+                }
             }
         }
 
@@ -50,20 +54,17 @@ pipeline {
 
         stage('Push to Docker Hub') {
             steps {
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: 'dockerhub-credentials',
-                        usernameVariable: 'DOCKER_USER',
-                        passwordVariable: 'DOCKER_TOKEN'
-                    )
-                ]) {
+                withCredentials([usernamePassword(
+                    credentialsId: 'dockerhub-credentials',
+                    usernameVariable: 'DOCKER_USER',
+                    passwordVariable: 'DOCKER_TOKEN'
+                )]) {
                     sh '''
                         set +x
                         export DOCKER_CONFIG="$(mktemp -d)"
                         trap 'rm -rf "$DOCKER_CONFIG"' EXIT
 
-                        echo "$DOCKER_TOKEN" | docker login \
-                            -u "$DOCKER_USER" --password-stdin
+                        echo "$DOCKER_TOKEN" | docker login -u "$DOCKER_USER" --password-stdin
 
                         docker push "$DOCKER_IMAGE:$IMAGE_TAG"
                         docker push "$DOCKER_IMAGE:latest"
@@ -79,13 +80,11 @@ pipeline {
                 dir('gitops-workspace') {
                     deleteDir()
 
-                    withCredentials([
-                        usernamePassword(
-                            credentialsId: 'github-gitops-credentials',
-                            usernameVariable: 'GITHUB_USER',
-                            passwordVariable: 'GITHUB_TOKEN'
-                        )
-                    ]) {
+                    withCredentials([usernamePassword(
+                        credentialsId: 'github-gitops-credentials',
+                        usernameVariable: 'GITHUB_USER',
+                        passwordVariable: 'GITHUB_TOKEN'
+                    )]) {
                         sh '''
                             set +x
                             set -eu
