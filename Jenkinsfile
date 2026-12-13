@@ -35,8 +35,24 @@ pipeline {
 
                 stage('Security Scan') {
                     steps {
-                        echo 'Running mock security scan...'
-                        echo 'Mock security scan completed.'
+                        sh '''
+                            docker run --rm \
+                                -v "$WORKSPACE:/src:ro" \
+                                aquasec/trivy:latest fs \
+                                --exit-code 1 --severity HIGH,CRITICAL /src
+                        '''
+                    }
+                }
+
+                stage('Tests') {
+                    steps {
+                        sh '''
+                            docker run --rm \
+                                -v "$WORKSPACE:/app:ro" \
+                                -w /app \
+                                python:3.14 \
+                                sh -c "pip install -q -r requirements.txt pytest 'moto[ec2,elbv2]' && python -m pytest -q -p no:cacheprovider tests/"
+                        '''
                     }
                 }
             }
@@ -108,15 +124,17 @@ EOF
                             git config user.name "Jenkins CI"
                             git config user.email "jenkins@devops.local"
 
-                            VALUES_FILE="helm/aws-monitor-app/values-dev.yaml"
+                            MANIFEST_FILE="systems/monitoring/dev/aws-monitor-app.yaml"
+                            CHART_PATH="$WORKSPACE/helm/aws-monitor-app"
 
-                            if grep -q '^image:' "$VALUES_FILE"; then
-                                sed -i '/^image:/,/^[^ ]/ s/^  tag:.*/  tag: "'"$IMAGE_TAG"'"/' "$VALUES_FILE"
-                            else
-                                printf '\\nimage:\\n  tag: "%s"\\n' "$IMAGE_TAG" >> "$VALUES_FILE"
-                            fi
+                            mkdir -p systems/monitoring/dev
 
-                            git add "$VALUES_FILE"
+                            helm template aws-monitor-dev "$CHART_PATH" \
+                                -f "$CHART_PATH/values-dev.yaml" \
+                                --set-string image.tag="$IMAGE_TAG" \
+                                > "$MANIFEST_FILE"
+
+                            git add "$MANIFEST_FILE"
 
                             if git diff --cached --quiet; then
                                 echo "GitOps repository is already up to date."
