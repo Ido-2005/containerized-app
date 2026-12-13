@@ -46,6 +46,8 @@ The application listens on port 5001 and displays AWS resource information throu
 | K3s | Lightweight Kubernetes distribution |
 | Helm | Kubernetes application packaging |
 | ArgoCD | GitOps-based Continuous Delivery |
+| Trivy | Filesystem vulnerability and secret scanning |
+| Pytest and Moto | Application testing with mocked AWS services |
 
 ---
 
@@ -84,8 +86,8 @@ https://github.com/Ido-2005/devops-gitops
 
 Contains:
 
-- Helm chart used by ArgoCD
-- Environment-specific configuration files
+- Rendered Kubernetes manifests for DEV, QA and PRD
+- Environment-specific deployment configuration
 - ArgoCD ApplicationSet
 - Deployment version configuration
 
@@ -113,7 +115,8 @@ Jenkins CI/CD Pipeline
     |
     +--> Validation (parallel)
     |    |-- Lint (Python Syntax Validation)
-    |    |-- Mock Security Scan
+    |    |-- Trivy Security Scan
+    |    |-- Pytest Tests
     |
     +--> Docker Image Build
     |
@@ -122,7 +125,7 @@ Jenkins CI/CD Pipeline
     v
 GitHub GitOps Repository
     |
-    | Automated DEV Version Update
+    | Render and publish DEV manifests using Helm
     v
 ArgoCD
     |
@@ -176,6 +179,9 @@ containerized-app/
 |-- .dockerignore
 |-- README.md
 |
+|-- tests/
+|   |-- test_app.py
+|
 |-- kubernetes/
 |   |-- deployment.yaml
 |   |-- service.yaml
@@ -190,6 +196,7 @@ containerized-app/
         |-- .helmignore
         |
         |-- templates/
+            |-- configmap.yaml
             |-- deployment.yaml
             |-- service.yaml
 ```
@@ -203,6 +210,8 @@ containerized-app/
 | Dockerfile | Docker image build instructions |
 | compose.yaml | Local Docker Compose configuration |
 | Jenkinsfile | Automated CI/CD pipeline |
+| tests/test_app.py | Flask HTTP smoke test with mocked AWS services |
+| configmap.yaml | Non-sensitive environment configuration template |
 | .gitignore | Excludes sensitive and unnecessary files from Git |
 | .dockerignore | Excludes sensitive and unnecessary files from the Docker build context |
 | deployment.yaml | Kubernetes Deployment configuration |
@@ -353,7 +362,7 @@ The following fixes were implemented:
 - Added the missing AWS API calls for Load Balancers.
 - Added the missing AWS API calls for AMIs.
 - Configured AWS authentication for container execution.
-- Updated the AWS region to `eu-north-1`.
+- Configured `AWS_REGION` through an environment variable, with `eu-north-1` as the default.
 - Disabled Flask debug mode.
 - Configured the application and Docker Compose to use port 5001.
 
@@ -482,7 +491,7 @@ Retrieves the application source code from GitHub.
 
 #### Stage 2 - Validation (Parallel)
 
-The Lint and Security Scan branches execute in parallel. Both must complete successfully before the Docker image build begins.
+The Lint, Security Scan and Tests branches execute in parallel. All three must complete successfully before the Docker image build begins.
 
 ##### Lint
 
@@ -490,9 +499,11 @@ Performs Python syntax validation using Python's Abstract Syntax Tree (AST) modu
 
 ##### Security Scan
 
-Simulates a security scanning stage.
+Runs Trivy filesystem scanning inside a Docker container against the Jenkins workspace. The scan fails the pipeline on HIGH or CRITICAL findings covered by the scan.
 
-This is a mock security scan and does not perform actual vulnerability detection.
+##### Tests
+
+Runs Pytest inside a Python container using Moto to mock AWS services. The smoke test verifies that the Flask home route returns HTTP 200 and contains the expected EC2 heading, without requiring live AWS credentials.
 
 #### Stage 3 - Build Docker Image
 
@@ -503,7 +514,7 @@ Each image is tagged with the Jenkins build number and the `latest` tag.
 Example:
 
 ```text
-ido2005/aws-monitor-app:11
+ido2005/aws-monitor-app:14
 ido2005/aws-monitor-app:latest
 ```
 
@@ -513,10 +524,18 @@ Authenticates to Docker Hub using Jenkins Credentials and publishes the Docker i
 
 #### Stage 5 - Update GitOps Repository
 
-Clones the GitOps repository and updates the DEV environment image tag in:
+Clones the GitOps repository and renders the DEV Kubernetes manifests using the Helm chart in this application repository:
+
+```bash
+helm template aws-monitor-dev ./helm/aws-monitor-app \
+  -f ./helm/aws-monitor-app/values-dev.yaml \
+  --set-string image.tag="$IMAGE_TAG"
+```
+
+Jenkins writes the rendered output to the following path in the GitOps repository:
 
 ```text
-helm/aws-monitor-app/values-dev.yaml
+systems/monitoring/dev/aws-monitor-app.yaml
 ```
 
 The pipeline commits and pushes the updated configuration to GitHub.
@@ -548,6 +567,7 @@ The application uses:
 
 - Kubernetes Deployment
 - Kubernetes ClusterIP Service
+- Kubernetes ConfigMaps
 - Kubernetes Secrets
 - CPU and memory requests
 - CPU and memory limits
@@ -577,7 +597,9 @@ The Helm chart is located in:
 helm/aws-monitor-app/
 ```
 
-Helm provides reusable Kubernetes deployment and service templates.
+Helm provides reusable Kubernetes Deployment, Service and ConfigMap templates. This application repository is the single source of the Helm chart. The GitOps repository stores only rendered application manifests and ArgoCD configuration.
+
+The ConfigMap supplies `APP_ENV` and `AWS_REGION`. The Deployment loads these settings through `configMapRef` and AWS credentials through `secretRef`. Changes to ConfigMap-backed environment variables require new Pods to take effect.
 
 The chart includes environment-specific configuration files:
 
@@ -621,9 +643,9 @@ An ApplicationSet generates three ArgoCD applications:
 - aws-monitor-qa
 - aws-monitor-prd
 
-The ApplicationSet uses a Git file generator that discovers `environments/*/config.json` in the GitOps repository. Each configuration supplies the environment name used to select the namespace and Helm values file.
+The ApplicationSet uses a Git file generator that discovers `systems/*/*/*.yaml` in the GitOps repository. Go templates derive the source directory, filename and destination namespace from the discovered path.
 
-Each application uses the Helm chart stored in the dedicated GitOps repository.
+Each application references its environment-specific rendered manifest under `systems/monitoring/<environment>/aws-monitor-app.yaml`. Existing application names were preserved during the latest migration. The current naming scheme assumes one application per environment.
 
 The environments are separated using Kubernetes namespaces:
 
@@ -640,7 +662,7 @@ ArgoCD is configured with:
 
 Git is the source of truth for the desired deployment configuration.
 
-ArgoCD renders the Helm chart and manages the resulting Kubernetes resources.
+Jenkins renders the Helm chart for DEV; ArgoCD consumes the resulting YAML directly and reconciles the Kubernetes resources.
 
 ---
 
@@ -668,13 +690,13 @@ PRD
 
 Jenkins automatically updates the DEV environment.
 
-QA and PRD are updated by changing their respective image tags in the GitOps repository.
+QA and PRD are promoted manually by rendering the same validated image tag with their respective Helm values files, saving the resulting manifests under `systems/monitoring/qa/` and `systems/monitoring/prd/` in the GitOps repository, and committing and pushing each change separately. QA is verified before PRD promotion.
 
 ArgoCD automatically synchronizes each environment after its configuration changes.
 
 This approach allows application versions to be promoted independently.
 
-The promotion workflow was successfully demonstrated using Docker image version 8.
+The original promotion workflow was demonstrated using image version 8. The revised rendered-manifest workflow was successfully demonstrated using image version 14, with QA commit `043ee25` and PRD commit `71df12f`. Both deployments were verified and returned HTTP 200 (one Pod tested in PRD). ArgoCD refresh was requested to accelerate Git change detection.
 
 No automated QA test suite or formal production approval mechanism is implemented.
 
@@ -689,7 +711,7 @@ The validation included:
 1. Pushing a commit to the development branch.
 2. Automatically triggering Jenkins using Poll SCM.
 3. Performing Python syntax validation.
-4. Executing the mock security scan.
+4. Executing Trivy filesystem scanning and Pytest application testing.
 5. Building the Docker image.
 6. Publishing the image to Docker Hub.
 7. Updating the GitOps repository.
@@ -707,13 +729,17 @@ A subsequent security improvement was integrated into the development branch and
 
 Jenkins build 11 was automatically triggered by an SCM change and successfully executed the parallel validation branches, published the Docker image and updated the DEV image tag in GitOps. After the ApplicationSet migration to the Git file generator, the three applications were temporarily recreated and subsequently returned to Synced and Healthy status. The exact cause of the temporary recreation was not confirmed.
 
+Jenkins builds 13 and 14 successfully executed the real Trivy filesystem scan and Pytest smoke test. Build 14 also rendered and published the DEV manifest with the ConfigMap. The latest ApplicationSet migration was verified with all three applications Synced and Healthy. Image 14 was then promoted to QA and PRD using rendered manifests.
+
 ### Latest Verified Deployment Status
 
 | Environment | Docker Image Tag | Ready Replicas |
 |---|---:|---:|
-| DEV | 11 | 1/1 |
-| QA | 8 | 1/1 |
-| PRD | 8 | 2/2 |
+| DEV | 14 | 1/1 |
+| QA | 14 | 1/1 |
+| PRD | 14 | 2/2 |
+
+This is a historical verification snapshot, not a live status report.
 
 All three ArgoCD applications were verified as Synced and Healthy during the integration testing.
 
@@ -801,6 +827,8 @@ The following security measures were implemented:
 - Environment variables for local container authentication.
 - Kubernetes Secrets for remote application authentication.
 - Jenkins Credentials for Docker Hub and GitHub authentication.
+- Trivy filesystem scanning before image builds.
+- ConfigMaps for non-sensitive application settings.
 - Sensitive files excluded using `.gitignore`.
 - Sensitive files excluded from the Docker build context using `.dockerignore`.
 - SSH access restricted to an authorized public IP address.
@@ -822,7 +850,9 @@ The following limitations apply:
 - Jenkins and Kubernetes share a single EC2 instance.
 - The Kubernetes cluster consists of a single node.
 - DEV, QA and PRD use separate namespaces within the same cluster rather than independent clusters.
-- The security scanning stage is simulated.
+- Trivy scans the workspace filesystem; a separate built-image vulnerability scan is not implemented.
+- Pytest coverage is limited to a mocked AWS smoke test.
+- The Boto3 dependency is not pinned.
 - The lint stage performs Python syntax validation rather than comprehensive code quality analysis.
 - QA and PRD version promotion is performed manually through GitOps configuration changes.
 - The same read-only AWS credentials are used across the three application environments.
@@ -852,7 +882,10 @@ A production implementation would require additional infrastructure isolation, s
 - [x] Remote AWS EC2 builder instance
 - [x] Jenkins installation and configuration
 - [x] Jenkins CI/CD pipeline
-- [x] Parallel lint and mock security scan
+- [x] Parallel lint, Trivy filesystem scan and Pytest smoke test
+- [x] ConfigMap integration
+- [x] Helm rendering and publication of DEV manifests
+- [x] Rendered-manifest promotion to QA and PRD
 - [x] Docker Hub integration
 - [x] Automatic Jenkins triggering
 - [x] Remote Kubernetes cluster
