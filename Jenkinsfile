@@ -35,8 +35,24 @@ pipeline {
 
                 stage('Security Scan') {
                     steps {
-                        echo 'Running mock security scan...'
-                        echo 'Mock security scan completed.'
+                        sh '''
+                            docker run --rm \
+                                -v "$WORKSPACE:/src:ro" \
+                                aquasec/trivy:latest fs \
+                                --exit-code 1 --severity HIGH,CRITICAL /src
+                        '''
+                    }
+                }
+
+                stage('Tests') {
+                    steps {
+                        sh '''
+                            docker run --rm \
+                                -v "$WORKSPACE:/app:ro" \
+                                -w /app \
+                                python:3.14 \
+                                sh -c "pip install -q -r requirements.txt pytest 'moto[ec2,elbv2]' && python -m pytest -q -p no:cacheprovider tests/"
+                        '''
                     }
                 }
             }
