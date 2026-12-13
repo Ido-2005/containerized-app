@@ -22,10 +22,9 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - containerPort: {{ .Values.containerPort }}
-          env:
-            - name: APP_ENV
-              value: {{ .Values.environment | quote }}
           envFrom:
+            - configMapRef:
+                name: {{ .Release.Name }}-config
             - secretRef:
                 name: {{ .Values.aws.existingSecret }}
           resources:

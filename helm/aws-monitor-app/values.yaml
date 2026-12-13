@@ -16,6 +16,8 @@ aws:
 
 environment: dev
 
+awsRegion: eu-north-1
+
 resources:
   requests:
     cpu: "100m"
